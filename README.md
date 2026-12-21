@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Business Intelligence Research Agent
 
 An existing FastAPI application upgraded for evidence-based public business research. It plans research with Groq when configured, gathers public Google Maps and web information, inspects official website pages, finds public social profiles and competitors, checks gaps and conflicts, and saves structured findings and reports in SQLite. The dashboard shows job progress and report source links; reports can also be downloaded as PDFs.
@@ -77,3 +78,6 @@ app/
 └── tools/       Maps, public search, website, social, reputation and competitors
 reports/         Existing sample research report
 ```
+=======
+# AGENT
+>>>>>>> 8492bf8bb48db8dfc468c6c6a85c1d5d2def63f3
