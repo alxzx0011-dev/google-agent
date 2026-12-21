@@ -1,0 +1,42 @@
+{
+    "report_id": 28,
+    "business_name": "Gaurik Group Pvt. Ltd.",
+    "report": "",
+    "results": {
+        "original_request": "Gaurik Services",
+        "google_maps_lookup": [
+            {
+                "query": "Gaurik Services",
+                "matches": [
+                    {
+                        "name": "Gaurik Group Pvt. Ltd.",
+                        "categories": [
+                            "Corporate office"
+                        ],
+                        "category": "Corporate office",
+                        "address": "F58J+4P4, Dhanpat Rai Sharma Marg, Fatehpur Beri, New Delhi, Delhi 110074, India",
+                        "phone": "+91 98704 19037",
+                        "website": "",
+                        "rating": 5,
+                        "review_count": 5,
+                        "reviews_url": "https://search.google.com/local/reviews?placeid=ChIJSxStoMQfDTkRzyYYb9Wsvcw&q=Gaurik+Services&authuser=0&hl=en&gl=US",
+                        "opening_hours": [],
+                        "current_status": "",
+                        "latitude": 28.465266999999997,
+                        "longitude": 77.1818195,
+                        "place_id": "ChIJSxStoMQfDTkRzyYYb9Wsvcw",
+                        "maps_url": "https://www.google.com/maps/place/?q=place_id:ChIJSxStoMQfDTkRzyYYb9Wsvcw",
+                        "photos": [
+                            "https://lh3.googleusercontent.com/grass-cs/AL4_8Wh34Z2h6cgQHLlUvDXFDQ6JwZqus8pkzJzBSSBYjus3aSVf5cbhtYvTf6Msy2eNwxlWyuBl_C4cCAHH2nfRkxSolRoE1ban1jjxwnf7X4wcvZ57qwSBY3IAsuxv4gp-I-Da2_Eq=w800-h600"
+                        ],
+                        "source": "Google Maps public search page (free, no API key)"
+                    }
+                ],
+                "source": "Google Maps public search page (free, no API key)",
+                "status": "success"
+            }
+        ],
+        "extract_business_details": [],
+        "tool_errors": []
+    }
+}
