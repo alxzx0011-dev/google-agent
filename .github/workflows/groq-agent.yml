@@ -1,0 +1,48 @@
+
+name: Groq AI Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "What should Groq do?"
+        required: true
+        type: string
+
+jobs:
+  groq-agent:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Groq
+        run: pip install groq
+
+      - name: Run Groq Agent
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          USER_TASK: ${{ inputs.task }}
+        run: |
+          python -c '
+          import os
+          from groq import Groq
+
+          client = Groq(api_key=os.environ["GROQ_API_KEY"])
+
+          response = client.chat.completions.create(
+              model="llama-3.3-70b-versatile",
+              messages=[
+                  {"role": "system", "content": "You are an expert Python coding assistant. Analyze repository tasks and explain solutions."},
+                  {"role": "user", "content": os.environ["USER_TASK"]}
+              ]
+          )
+
+          print(response.choices[0].message.content)
+          '
