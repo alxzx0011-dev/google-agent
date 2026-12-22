@@ -16,7 +16,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.services.cache import get, set as cache_set
-from app.services.web_service import HEADERS, fetch_html
+from app.services.web_fetcher import HEADERS, fetch_html
 from app.tools.business_details import is_social_url
 from app.tools.web_search import domain_of, is_social_domain
 
@@ -80,8 +80,23 @@ def _clean_url(url):
         return ""
     if not is_social_domain(domain_of(url)):
         return ""
+    path = (parsed.path or "").strip("/")
+    # Reject bare platform homepages and generic login/share URLs — they are
+    # not business profiles (common in website footers).
+    if not path or path.lower() in (
+        "i/flow/login", "login", "signup", "sign-up", "accounts/login",
+        "share", "sharer", "intent/tweet",
+    ):
+        return ""
     keep_query = ""
-    if "youtube.com/watch" in url:
+    if path.lower() == "profile.php":
+        # Facebook's numeric profile URL needs its id query parameter.
+        from urllib.parse import parse_qs
+        profile_id = parse_qs(parsed.query).get("id", [""])[0].strip()
+        if not profile_id:
+            return ""
+        keep_query = f"?id={profile_id}"
+    elif "youtube.com/watch" in url:
         from urllib.parse import parse_qs
         video_id = parse_qs(parsed.query).get("v", [""])[0]
         keep_query = f"?v={video_id}" if video_id else ""
@@ -280,14 +295,14 @@ def _research_profile(url, source):
         "notes": [],
     }
 
-    page = fetch_html(url, timeout=12.0)
+    page = fetch_html(url, timeout=2.5)
     if page.get("status") != "success" and profile["platform"] == "Facebook":
         # Facebook sometimes returns HTTP 400 unless standard browser navigation
         # headers are present. Retry once with ordinary public navigation headers.
         page = fetch_html(
             url,
             use_cache=False,
-            timeout=12.0,
+            timeout=2.5,
             headers={
                 "Sec-Fetch-Mode": "navigate",
                 "Sec-Fetch-Dest": "document",

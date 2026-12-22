@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
@@ -13,7 +14,11 @@ from app.services.cache import get, set as cache_set
 logger = logging.getLogger(__name__)
 
 SEARCH_TTL = 30 * 60
-MIN_INTERVAL_SECONDS = 1.1
+MIN_INTERVAL_SECONDS = 0.0
+# Fast public engines that respond reliably through ddgs' HTTP client.
+FAST_BACKENDS = "yahoo,startpage,brave,duckduckgo"
+# Never let a single slow search engine hold up the whole research pipeline.
+SEARCH_BATCH_DEADLINE = 2.5
 
 _rate_lock = threading.Lock()
 _last_call = {"ts": 0.0}
@@ -50,6 +55,7 @@ DIRECTORY_DOMAINS = (
     "helloprofits", "bizcommunity", "cybo.com", "tuugo.in", "indiabizclub.com",
     "exportersindia", "fibre2fashion.com", "textileinfomedia.com",
     "tradeindia", "made-in-india.com", "connect2india.com", "seair.co.in",
+    "mykhana.com", "magicpin.in", "eazydiner.com", "dineout.co.in",
 )
 NEWS_DOMAINS = (
     "news.google.com", "bbc.com", "bbc.co.uk", "cnn.com", "reuters.com",
@@ -129,7 +135,22 @@ def _clean_result(item):
 def _ddgs_search(query, max_results):
     from ddgs import DDGS
 
-    raw = DDGS().text(query, max_results=max_results)
+    raw = []
+    try:
+        # Explicit fast engines (ddgs disables its "google" backend, and
+        # "auto" waits on slow engines). With a 2s cap most queries return
+        # in ~1.2-2s once enough results are collected.
+        raw = DDGS(timeout=2).text(
+            query, max_results=max_results, backend=FAST_BACKENDS,
+        )
+    except Exception as error:
+        logger.info("DDGS fast backends failed for %r: %s", query, error)
+    if not raw:
+        try:
+            raw = DDGS(timeout=1.2).text(query, max_results=max_results, backend="auto")
+        except Exception as error:
+            logger.info("DDGS auto fallback failed for %r: %s", query, error)
+            raw = []
     results = []
     for item in raw or []:
         cleaned = _clean_result(item)
@@ -146,7 +167,7 @@ def _ddg_html_search(query, max_results):
         "https://html.duckduckgo.com/html/",
         params={"q": query},
         headers=HEADERS,
-        timeout=15.0,
+        timeout=2.5,
         follow_redirects=True,
     )
     response.raise_for_status()
@@ -220,17 +241,41 @@ def web_search(query, max_results=6):
 
 
 def search_many(queries, max_results=4, limit=6):
-    """Run several searches, dedupe by URL, and flatten results."""
+    """Run several searches in parallel, dedupe by URL, and flatten results."""
 
-    seen_queries, flat, seen_urls, errors = set(), [], set(), []
+    unique_queries, seen_queries = [], set()
     for query in queries or []:
         query = str(query or "").strip()
         if not query or query.lower() in seen_queries:
             continue
         seen_queries.add(query.lower())
-        if len(seen_queries) > limit:
+        unique_queries.append(query)
+        if len(unique_queries) >= limit:
             break
-        response = web_search(query, max_results)
+
+    if not unique_queries:
+        return {"queries": [], "results": [], "errors": [], "status": "no_results"}
+
+    pool = ThreadPoolExecutor(
+        max_workers=min(12, len(unique_queries)), thread_name_prefix="search"
+    )
+    future_to_query = {
+        pool.submit(web_search, query, max_results): query for query in unique_queries
+    }
+    done, not_done = wait(future_to_query, timeout=SEARCH_BATCH_DEADLINE)
+    for future in not_done:
+        future.cancel()
+    # Don't block on slow engines; their threads finish in the background.
+    pool.shutdown(wait=False)
+
+    flat, seen_urls, errors = [], set(), []
+    for future in done:
+        query = future_to_query[future]
+        try:
+            response = future.result()
+        except Exception as error:
+            errors.append({"query": query, "error": str(error)[:200]})
+            continue
         if response.get("status") != "success":
             errors.append({"query": query, "error": response.get("error")})
             continue
@@ -241,7 +286,7 @@ def search_many(queries, max_results=4, limit=6):
             seen_urls.add(normalized)
             flat.append({**item, "query": query})
     return {
-        "queries": list(seen_queries),
+        "queries": unique_queries,
         "results": flat,
         "errors": errors,
         "status": "success" if flat else ("failed" if errors else "no_results"),

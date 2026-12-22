@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="AI business research — Google Maps, website, social, reviews in one report">
+    <title>Business Research</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/dashboard.css?v=clean1">
+</head>
+<body>
+<div class="shell">
+
+    <!-- Saved businesses sidebar (toggle with ☰) -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-top">
+            <button id="newResearchButton" class="sidebar-button" type="button">+ Research business</button>
+            <button id="closeSidebarButton" class="icon-button" type="button" title="Hide businesses" aria-label="Hide businesses">✕</button>
+        </div>
+        <div class="sidebar-label">Saved businesses · <strong id="totalReports">0</strong></div>
+        <div id="reportsList" class="reports-list"></div>
+        <div class="sidebar-footer">
+            <button id="clearHistoryButton" class="sidebar-link" type="button">Clear saved businesses</button>
+        </div>
+    </aside>
+
+    <!-- Main column -->
+    <div class="main">
+        <header class="topbar">
+            <button id="toggleSidebarButton" class="icon-button" type="button" title="Show history" aria-label="Show history">☰</button>
+            <div class="brand">Business Research</div>
+            <div class="topbar-right">
+                <span class="pill">Public data only</span>
+                <span class="user-chip" title="Signed in">
+                    <span class="avatar" id="userAvatar">U</span>
+                    <span id="userName">User</span>
+                </span>
+                <button id="logoutButton" class="button-ghost small" type="button">Logout</button>
+            </div>
+        </header>
+
+        <main class="content" id="content">
+
+            <!-- Welcome / empty state -->
+            <section id="welcome" class="welcome">
+                <div class="welcome-mark">◍</div>
+                <h1>Research any business</h1>
+                <p>Google Maps, official website, social profiles, reviews &amp; competitors — one clean report.</p>
+                <div class="chips">
+                    <button type="button" class="chip" data-query="Starbucks Pike Place Seattle">Starbucks, Seattle</button>
+                    <button type="button" class="chip" data-query="Taj Mahal Palace Mumbai">Taj Mahal Palace, Mumbai</button>
+                    <button type="button" class="chip" data-query="KC Export Shoes Jaipur">KC Export Shoes, Jaipur</button>
+                </div>
+            </section>
+
+            <!-- Live activity while research runs -->
+            <section id="activity" class="activity hidden">
+                <div class="activity-head">
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span id="activityMessage">Starting research…</span>
+                </div>
+                <ul id="activitySteps" class="activity-steps"></ul>
+            </section>
+
+            <!-- Errors -->
+            <div id="errorMessage" class="error hidden" role="alert"></div>
+
+            <!-- Report result -->
+            <section id="reportSection" class="report hidden">
+                <div class="report-head">
+                    <div>
+                        <div class="report-badge">Business Report</div>
+                        <h2 id="reportBusiness"></h2>
+                        <div class="report-meta" id="reportMeta"></div>
+                    </div>
+                    <div class="report-actions">
+                        <button id="copyReportButton" class="button-ghost" type="button">Copy</button>
+                        <button id="downloadReportButton" class="button-ghost" type="button">PDF</button>
+                    </div>
+                </div>
+                <div id="reportContent" class="report-body"></div>
+                <div id="structuredResults" class="cards"></div>
+            </section>
+        </main>
+
+        <!-- Composer (always at the bottom, like ChatGPT) -->
+        <div class="composer">
+            <form id="researchForm" class="composer-form">
+                <input
+                    type="text"
+                    id="businessInput"
+                    placeholder="Business name and city — e.g. Starbucks Pike Place Seattle"
+                    aria-label="Business name and city"
+                    maxlength="500"
+                    autocomplete="off"
+                    required
+                >
+                <button type="submit" id="researchButton">Research</button>
+            </form>
+            <div class="composer-hint">Public Google Maps &amp; web data · Private history · Groq AI summary</div>
+        </div>
+    </div>
+</div>
+
+<script src="/static/dashboard.js?v=clean1"></script>
+</body>
+</html>

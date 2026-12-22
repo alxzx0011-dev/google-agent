@@ -1,9 +1,22 @@
-<<<<<<< HEAD
-# Business Intelligence Research Agent
+# Business Research Agent
 
-An existing FastAPI application upgraded for evidence-based public business research. It plans research with Groq when configured, gathers public Google Maps and web information, inspects official website pages, finds public social profiles and competitors, checks gaps and conflicts, and saves structured findings and reports in SQLite. The dashboard shows job progress and report source links; reports can also be downloaded as PDFs.
+FastAPI application that researches any business from **public data only**
+(Google Maps, official website, social profiles, reviews and competitors) and
+writes an AI report with a PDF export. The dashboard uses a clean light theme,
+live progress steps, structured result cards and a saved-business list.
 
-The application uses public pages and search results only. It does not sign in, submit forms, bypass CAPTCHA, or attempt to access restricted content. Google Maps page parsing is unofficial and may stop working when Google changes its page format or applies rate limits. Individual Google review text may not be available; the agent reports that limitation rather than inventing review content.
+Data policy: public pages only — no login bypass, CAPTCHA bypass or restricted content.
+
+## Features
+
+- Google Maps details, hours, photos, ratings, review topics and competitors
+- Official website analysis: About page text, images, contacts, products and auth pages
+- Public social profile, reputation and review sentiment research
+- Parallel background research job with live progress in the dashboard
+- AI-written report (Groq) with deterministic fallback when AI is unavailable
+- Secure login (PBKDF2-salted passwords, DB sessions, HttpOnly cookie)
+- Saved businesses per user: searching the same place again **updates** its report
+- PDF export and protected image proxy for official-page images
 
 ## Setup
 
@@ -13,14 +26,14 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Create `.env` with a Groq API key for AI planning, sentiment analysis, gap review, and report writing:
+Create `.env`:
 
 ```env
 GROQ_API_KEY=your_groq_api_key
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-20b
 ```
 
-Research still produces a deterministic evidence-based report without Groq. Playwright is only used when a public page appears to require JavaScript rendering. To enable that optional path, install Chromium once:
+Optional (for JavaScript-rendered pages):
 
 ```bash
 playwright install chromium
@@ -29,55 +42,90 @@ playwright install chromium
 ## Run
 
 ```bash
-cd /home/alx/Documents/vscode/google_business_agent
-source .venv/bin/activate
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8001>. API documentation is at <http://127.0.0.1:8001/docs>.
+Open <http://127.0.0.1:8000>. API docs are at <http://127.0.0.1:8000/docs>.
 
-## Research flow
+## How research works
 
-1. Groq plans a minimum set of targeted searches; a validated heuristic plan is used if AI is unavailable.
-2. Public Google Maps listings and search results are collected with caching and rate limits.
-3. The selected official website is checked with HTTPX and BeautifulSoup first. Relevant About, Contact, Shop, product, account, and other public pages are inspected within crawl limits. Playwright is budgeted for pages that need client-side rendering.
-4. Public social profiles, directories, reputation evidence, and nearby competitors are researched. Login-walled pages are not bypassed.
-5. The agent detects duplicate facts, conflicting claims, missing information, and completeness gaps, then runs up to two targeted follow-up searches where appropriate.
-6. Findings, evidence, source URLs, timestamps, verification labels, and the report are stored in the existing SQLite database.
-7. The report includes recommendations and is available in Markdown in the dashboard and as a generated PDF.
+1. `research_planner.py` builds the search plan (Groq AI or heuristic fallback).
+2. `research_pipeline.py` runs the plan in parallel using the tools under `app/tools/`.
+3. Official website crawl, social profiles, reputation and competitors run concurrently.
+4. Evidence is merged; conflicts, gaps, completeness and recommendations are calculated.
+5. `report_builder.py` writes the final report (AI or deterministic fallback).
+6. `database.py` saves the report, updating the existing entry for the same business.
+
+## Login and saved businesses
+
+Open <http://127.0.0.1:8000> to see the sign-in page. Click **Create account** to
+register. The first account created automatically owns existing saved reports.
+Each user sees only their own saved businesses, and sessions last 7 days.
+
+Searching the same business again updates the existing report in place (same
+report ID) and keeps one professional entry in the saved-business list.
+
+| Auth endpoint | Purpose |
+|---|---|
+| `POST /api/auth/register` | Create account and sign in |
+| `POST /api/auth/login` | Sign in |
+| `POST /api/auth/logout` | Sign out |
+| `GET /api/auth/me` | Current user and saved-business count |
 
 ## API
 
-- `POST /api/research/start` — queue a research job; body `{"business":"Business name, City"}`.
-- `GET /api/research/jobs/{job_id}` — poll status and progress.
-- `POST /api/research` — synchronous compatibility endpoint.
-- `GET /api/reports` — recent saved reports.
-- `GET /api/reports/{report_id}` — report and structured evidence.
-- `GET /api/reports/{report_id}/pdf` — download a PDF report.
-- `DELETE /api/reports/{report_id}` — delete one saved report.
-- `DELETE /api/reports` — clear saved reports.
-- `GET /api/health` — application and AI configuration status.
-
-Example synchronous request:
-
-```bash
-curl -X POST http://127.0.0.1:8001/api/research \
-  -H 'Content-Type: application/json' \
-  -d '{"business":"KC Export Shoes Jaipur"}'
-```
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/research/start` | Start background research, body `{"business":"Name, City"}` |
+| `GET /api/research/jobs/{job_id}` | Poll status and live progress |
+| `POST /api/research` | Synchronous research (kept for compatibility) |
+| `GET /api/reports` | Saved businesses list |
+| `GET /api/reports/{id}` | Full report and structured evidence |
+| `GET /api/reports/{id}/pdf` | Download PDF report |
+| `DELETE /api/reports/{id}` / `DELETE /api/reports` | Remove one / clear all saved businesses |
+| `GET /api/proxy/image?url=...` | Protected proxy for public official-page images |
+| `GET /api/health` | App status and AI configuration |
 
 ## Project layout
 
 ```text
 app/
-├── agent/       planning, orchestration, progress and evidence synthesis
-├── api/         FastAPI routes and request/response validation
-├── database/    SQLite report storage and in-place schema migration
-├── services/    Groq, fetching, sentiment, cache and PDF generation
-├── static/      HTML, CSS and JavaScript dashboard
-└── tools/       Maps, public search, website, social, reputation and competitors
-reports/         Existing sample research report
+├── main.py                         FastAPI entry point and page serving
+├── agent/
+│   ├── research_pipeline.py        Main orchestrator: plans, runs tools, saves report
+│   ├── research_planner.py         AI / heuristic research plan builder
+│   ├── job_manager.py              Background jobs and live progress tracker
+│   └── report_builder.py           Evidence, gaps, completeness and report writer
+├── api/
+│   ├── routes.py                   HTTP API endpoints
+│   └── schemas.py                  Pydantic request / response models
+├── database/
+│   ├── database.py                 SQLite users, sessions and saved-business storage
+│   └── business.db                 Local SQLite database (not committed)
+├── services/
+│   ├── auth.py                     Passwords and session cookies
+│   ├── cache.py                    Small thread-safe TTL cache
+│   ├── groq_service.py             Groq AI client with retries and JSON mode
+│   ├── pdf_service.py              PDF report generation
+│   ├── sentiment.py                Review sentiment analysis
+│   └── web_fetcher.py              Safe HTML and image fetching
+├── static/
+│   ├── dashboard.html              Main dashboard page
+│   ├── dashboard.css               Dashboard styles (light theme)
+│   ├── dashboard.js                Dashboard logic and result cards
+│   ├── login.html                  Sign-in / sign-up page
+│   ├── login.css                   Login page styles
+│   └── login.js                    Login / registration flow
+└── tools/
+    ├── google_maps.py              Google Maps public lookup and parsing
+    ├── google_maps_payload.py      Static Google Maps request template
+    ├── web_search.py               Public web search (ddgs + HTML fallback)
+    ├── website_analyzer.py         Official website crawl and page analysis
+    ├── business_details.py         HTML / schema.org business details extractor
+    ├── social_research.py          Public social profile research
+    ├── reputation.py               Reviews and directory reputation research
+    └── competitors.py              Nearby competitor discovery and comparison
+
+docs/personal_notes.md              Project notes
+samples/sample_report.json          Sample saved-report data
 ```
-=======
-# AGENT
->>>>>>> 8492bf8bb48db8dfc468c6c6a85c1d5d2def63f3

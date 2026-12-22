@@ -1,13 +1,16 @@
+"""FastAPI application entry point and static page serving."""
+
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router
-from app.database.db import create_table
+from app.database.database import create_table
+from app.services.auth import get_session_user, request_token
 
 logging.basicConfig(
     level=logging.INFO,
@@ -16,6 +19,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
 
 
 @asynccontextmanager
@@ -35,11 +39,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-
 app.include_router(router)
-app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
 @app.get("/")
-def dashboard():
-    return FileResponse(BASE_DIR / "static" / "index.html")
+def dashboard(request: Request):
+    if not get_session_user(request_token(request)):
+        return FileResponse(STATIC_DIR / "login.html")
+    return FileResponse(STATIC_DIR / "dashboard.html")
+
+
+@app.get("/login")
+def login_page():
+    return FileResponse(STATIC_DIR / "login.html")

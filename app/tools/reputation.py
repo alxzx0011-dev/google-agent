@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
-from app.services.web_service import fetch_html
+from app.services.web_fetcher import fetch_html
 from app.tools.web_search import classify_url, domain_of
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ def _fetch_directory(url, business_name):
         "phones": [], "address_snippet": "", "collected_at": _utcnow(),
         "verification": "reported", "error": None,
     }
-    page = fetch_html(url, timeout=12.0)
+    page = fetch_html(url, timeout=2.2)
     if page.get("status") != "success":
         entry["error"] = page.get("error") or "Fetch failed"
         entry["status"] = "blocked" if "403" in str(entry["error"]) else "unavailable"
@@ -138,9 +138,10 @@ def research_reputation(business_name, matches=None, search_results=None,
 
     directories = []
     if directory_urls:
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            futures = {pool.submit(_fetch_directory, url, business_name): url for url in directory_urls}
-            for future in as_completed(futures):
+        pool = ThreadPoolExecutor(max_workers=min(4, len(directory_urls)))
+        futures = {pool.submit(_fetch_directory, url, business_name): url for url in directory_urls}
+        try:
+            for future in as_completed(futures, timeout=2.2):
                 try:
                     directories.append(future.result())
                 except Exception as error:  # pragma: no cover
@@ -151,6 +152,23 @@ def research_reputation(business_name, matches=None, search_results=None,
                         "address_snippet": "", "collected_at": collected_at,
                         "verification": "reported",
                     })
+        except Exception:
+            pass
+        # Record directories that did not finish before the deadline and let
+        # their background requests finish without blocking the pipeline.
+        finished_urls = {entry.get("url") for entry in directories}
+        for future, url in futures.items():
+            if not future.done():
+                future.cancel()
+            if url not in finished_urls:
+                directories.append({
+                    "domain": domain_of(url), "url": url,
+                    "status": "unavailable", "error": "Timed out for speed",
+                    "title": "", "snippet": "", "rating": None, "review_count": None,
+                    "phones": [], "address_snippet": "", "collected_at": collected_at,
+                    "verification": "reported",
+                })
+        pool.shutdown(wait=False)
     order = {url: index for index, url in enumerate(directory_urls)}
     directories.sort(key=lambda item: order.get(item["url"], 999))
 

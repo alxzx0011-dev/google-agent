@@ -1,11 +1,15 @@
-import html
+"""Google Maps public search lookup and place parsing (no API key)."""
+
 import json
 import re
+import threading
+from concurrent.futures import Future
 from urllib.parse import quote_plus, unquote
 
 import httpx
 
 from app.services.cache import get, set as cache_set
+from app.tools.google_maps_payload import MAPS_PB_SUFFIX as _MAPS_PB_SUFFIX
 
 
 HEADERS = {
@@ -18,6 +22,9 @@ HEADERS = {
 
 SOURCE = "Google Maps public search page (free, no API key)"
 CACHE_TTL_SECONDS = 30 * 60
+
+_inflight = {}
+_inflight_lock = threading.Lock()
 
 PRICE_RE = re.compile(
     r"^(?:"
@@ -275,25 +282,25 @@ def _parse_place(place):
 
 
 def _fetch_places(query):
-    """Fetch search results from the public Google Maps page."""
+    """Fetch search results from the public Google Maps JSON endpoint.
 
-    search_url = f"https://www.google.com/maps/search/{quote_plus(query)}?hl=en&gl=us"
-    first = httpx.get(search_url, headers=HEADERS, timeout=8, follow_redirects=True)
-    first.raise_for_status()
+    The static pb template suffix lives in ``google_maps_payload.py``.
+    """
 
-    links = re.findall(r'href="(/search\?tbm=map[^"]+)"', first.text)
-    if not links:
-        return []
-
-    second = httpx.get(
-        "https://www.google.com" + html.unescape(links[0]),
-        headers={**HEADERS, "Referer": search_url},
-        timeout=8,
+    q = quote_plus(query)
+    url = (
+        "https://www.google.com/search?tbm=map&authuser=0&hl=en&gl=us"
+        f"&q={q}&pb=%211s{q}{_MAPS_PB_SUFFIX}"
+    )
+    response = httpx.get(
+        url,
+        headers={**HEADERS, "Referer": "https://www.google.com/maps/"},
+        timeout=6,
         follow_redirects=True,
     )
-    second.raise_for_status()
+    response.raise_for_status()
 
-    body = second.text.lstrip()
+    body = response.text.lstrip()
     if body.startswith(")]}'"):
         body = body[4:].lstrip()
 
@@ -343,15 +350,35 @@ def google_maps_lookup(query, limit=5):
     if cached is not None:
         return cached
 
+    # Single-flight: if the same lookup is already in progress (e.g. a
+    # prefetched competitor query), wait for that future instead of firing a
+    # duplicate Google request.
+    with _inflight_lock:
+        existing = _inflight.get(cache_key)
+        if existing is not None:
+            owner = False
+            future = existing
+        else:
+            owner = True
+            future = Future()
+            _inflight[cache_key] = future
+
+    if not owner:
+        try:
+            return future.result(timeout=12)
+        except Exception:
+            pass
+        cached = get(cache_key)
+        if cached is not None:
+            return cached
+
     try:
-        raw_places, last_error = [], None
-        for _ in range(2):
-            try:
-                raw_places = _fetch_places(query)
-                if raw_places:
-                    break
-            except (httpx.HTTPError, ValueError) as error:
-                last_error = error
+        try:
+            raw_places = _fetch_places(query)
+            last_error = None
+        except (httpx.HTTPError, ValueError) as error:
+            raw_places = []
+            last_error = error
 
         result = {
             "query": query,
@@ -362,7 +389,7 @@ def google_maps_lookup(query, limit=5):
         if last_error is not None and not raw_places:
             result["status"] = "failed"
             result["error"] = f"Google Maps request failed: {last_error}"
-    except (httpx.HTTPError, ValueError) as error:
+    except Exception as error:
         result = {
             "query": query,
             "matches": [],
@@ -372,4 +399,8 @@ def google_maps_lookup(query, limit=5):
         }
 
     cache_set(cache_key, result, ttl_seconds=CACHE_TTL_SECONDS)
+    if owner:
+        with _inflight_lock:
+            _inflight.pop(cache_key, None)
+        future.set_result(result)
     return result

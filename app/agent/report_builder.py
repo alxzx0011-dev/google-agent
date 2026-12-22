@@ -1,4 +1,4 @@
-"""Evidence, conflicts, gaps, completeness, recommendations and final report."""
+"""Build evidence, gaps, completeness, recommendations and the final report."""
 
 import json
 import logging
@@ -582,7 +582,7 @@ def detect_gaps(business, data, plan=None):
             add("website_unreachable", "Website",
                 f"Listed website {website.get('website')} could not be reached ({website.get('error')}). "
                 "It may be expired, misconfigured or blocking automated access.",
-                "high", f"{name_hint} new official website")
+                "high", f"{name_hint} official website")
         elif matches:
             social_sites = [m.get("website") for m in matches if m.get("website") and is_social_url(m.get("website"))]
             if social_sites:
@@ -1155,6 +1155,12 @@ def _report_digest(business, data, knowledge):
             "tech": website.get("tech"),
             "useful_links": website.get("useful_links"),
             "schema_rating": (website.get("schema") or {}).get("aggregate_rating"),
+            "about_page": {
+                "url": (website.get("about_page") or {}).get("url"),
+                "description": (website.get("about_page") or {}).get("description"),
+                "text": ((website.get("about_page") or {}).get("text") or "")[:650],
+            } if website.get("about_page") else None,
+            "image_count": len(website.get("images") or []),
         }
 
     social = data.get("social_research") or {}
@@ -1266,22 +1272,22 @@ def generate_ai_report(business, data, knowledge, max_tokens=2000):
 
     digest = _report_digest(business, data, knowledge)
     # Keep the prompt compact for free-tier TPM limits.
-    digest["sources"] = digest["sources"][:22]
-    digest["locations"] = digest["locations"][:3]
-    digest["social_profiles"] = digest["social_profiles"][:5]
-    digest["gaps"] = digest["gaps"][:10]
-    digest["conflicts"] = digest["conflicts"][:8]
-    digest["duplicates"] = digest["duplicates"][:5]
+    digest["sources"] = digest["sources"][:14]
+    digest["locations"] = digest["locations"][:2]
+    digest["social_profiles"] = digest["social_profiles"][:4]
+    digest["gaps"] = digest["gaps"][:6]
+    digest["conflicts"] = digest["conflicts"][:5]
+    digest["duplicates"] = digest["duplicates"][:3]
     if digest.get("website"):
-        digest["website"]["pages"] = (digest["website"].get("pages") or [])[:8]
-        digest["website"]["products"] = (digest["website"].get("products") or [])[:12]
-        digest["website"]["website_features"] = (digest["website"].get("website_features") or [])[:12]
-        digest["website"]["tech"] = (digest["website"].get("tech") or [])[:8]
+        digest["website"]["pages"] = (digest["website"].get("pages") or [])[:4]
+        digest["website"]["products"] = (digest["website"].get("products") or [])[:8]
+        digest["website"]["website_features"] = (digest["website"].get("website_features") or [])[:8]
+        digest["website"]["tech"] = (digest["website"].get("tech") or [])[:5]
     if digest.get("competitors"):
         digest["competitors"]["list"] = (digest["competitors"].get("list") or [])[:5]
     if digest.get("sentiment"):
-        digest["sentiment"]["samples"] = (digest["sentiment"].get("samples") or [])[:3]
-        digest["sentiment"]["aspects"] = (digest["sentiment"].get("aspects") or [])[:6]
+        digest["sentiment"]["samples"] = (digest["sentiment"].get("samples") or [])[:2]
+        digest["sentiment"]["aspects"] = (digest["sentiment"].get("aspects") or [])[:4]
     if digest.get("reputation"):
         digest["reputation"]["directories"] = (digest["reputation"].get("directories") or [])[:3]
         digest["reputation"]["notes"] = (digest["reputation"].get("notes") or [])[:2]
@@ -1302,7 +1308,7 @@ def generate_ai_report(business, data, knowledge, max_tokens=2000):
         "recommendations.\n"
         "- Do NOT write a Sources section (it is appended automatically). Do not use tables.\n"
         "- Do not include source code, code blocks, API payloads, or implementation snippets.\n"
-        "- Keep it under 850 words, concise and executive-ready.\n\n"
+        "- Keep it under 600 words, concise and executive-ready.\n\n"
         f"RESEARCH DATA (JSON):\n{json.dumps(digest, ensure_ascii=False, default=str)}"
     )
     try:

@@ -1,11 +1,12 @@
-"""HTTP fetching: HTTPX + BeautifulSoup first, lazy Playwright only if needed."""
+"""Safe public web fetching: HTML pages (HTTPX + optional Playwright) and images."""
 
 import ipaddress
 import logging
 import socket
 import threading
 import time
-from urllib.parse import urlparse
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -34,8 +35,26 @@ ALLOWED_CONTENT_TYPES = (
     "application/json", "text/plain",
 )
 
+IMAGE_ACCEPT = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+BLOCKED_IMAGE_TYPES = (
+    "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon",
+)
+MAX_IMAGE_BYTES = 3_000_000
+IMAGE_TIMEOUT = 5.0
+MAX_IMAGE_REDIRECTS = 4
+REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
 _pw_lock = threading.Lock()
 _pw_state = {"calls": 0, "errors": 0}
+
+# DNS checks can hang for 10s+ on dead domains; cap them with a short timeout
+# and cache results so the same host is never resolved twice in one run.
+_dns_cache = {}
+_dns_lock = threading.Lock()
+_dns_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="dns")
+DNS_TIMEOUT_SECONDS = 1.0
+DNS_CACHE_TTL = 300
+DNS_FAIL_TTL = 60
 
 
 def reset_playwright_budget():
@@ -47,6 +66,50 @@ def reset_playwright_budget():
 def playwright_usage():
     with _pw_lock:
         return dict(_pw_state)
+
+
+def _host_resolves_public(host):
+    """Resolve a hostname with a short timeout; cache the verdict."""
+
+    now = time.time()
+    with _dns_lock:
+        cached = _dns_cache.get(host)
+        if cached and cached[1] > now:
+            return cached[0]
+
+    allowed = True
+    try:
+        infos = _dns_pool.submit(socket.getaddrinfo, host, None).result(
+            timeout=DNS_TIMEOUT_SECONDS
+        )
+    except Exception:
+        # DNS failure or timeout: block the dead host instead of letting a
+        # later HTTP request hang for 10-40 seconds.
+        allowed = False
+        infos = []
+        ttl = DNS_FAIL_TTL
+    else:
+        ttl = DNS_CACHE_TTL
+
+    if allowed:
+        for info in infos or []:
+            try:
+                address = ipaddress.ip_address(info[4][0])
+            except (ValueError, IndexError, TypeError):
+                continue
+            if (
+                address.is_private or address.is_loopback or address.is_link_local
+                or address.is_reserved or address.is_multicast or address.is_unspecified
+            ):
+                allowed = False
+                break
+
+    now = time.time()
+    with _dns_lock:
+        if len(_dns_cache) > 1000:
+            _dns_cache.clear()
+        _dns_cache[host] = (allowed, now + ttl)
+    return allowed
 
 
 def _is_public_host(hostname):
@@ -67,22 +130,7 @@ def _is_public_host(hostname):
         )
     except ValueError:
         pass
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        # Let the HTTP client surface the DNS error; the address is not local.
-        return True
-    for info in infos:
-        try:
-            address = ipaddress.ip_address(info[4][0])
-        except ValueError:
-            continue
-        if (
-            address.is_private or address.is_loopback or address.is_link_local
-            or address.is_reserved or address.is_multicast or address.is_unspecified
-        ):
-            return False
-    return True
+    return _host_resolves_public(host)
 
 
 def validate_public_url(url):
@@ -191,6 +239,92 @@ def fetch_html(url, use_cache=True, max_bytes=MAX_HTML_BYTES, timeout=8.0, heade
     ttl = HTML_TTL if result.get("status") == "success" else FAILURE_TTL
     cache_set(key, result, ttl_seconds=ttl)
     return result
+
+
+def _check_public_url(url):
+    """Raise ValueError when a URL is not safe to fetch."""
+
+    problem = validate_public_url(url)
+    if problem:
+        raise ValueError(problem)
+
+
+def _image_request_headers(url):
+    parsed = urlparse(url)
+    return {
+        **HEADERS,
+        "Accept": IMAGE_ACCEPT,
+        "Referer": f"{parsed.scheme}://{parsed.netloc}/",
+    }
+
+
+def _validate_image_type(content_type):
+    """Return a clean raster image MIME type, or raise ValueError."""
+
+    mime_type = (content_type or "").split(";")[0].strip().lower()
+    if not mime_type.startswith("image/") or mime_type in BLOCKED_IMAGE_TYPES:
+        raise ValueError("Not a supported image")
+    return mime_type
+
+
+def _read_image_body(response, max_bytes):
+    """Read a response body while enforcing the image size limit."""
+
+    try:
+        declared_size = int(response.headers.get("content-length") or 0)
+    except ValueError:
+        declared_size = 0
+    if declared_size > max_bytes:
+        raise ValueError("Image too large")
+
+    chunks, total_size = [], 0
+    for chunk in response.iter_bytes():
+        if not chunk:
+            continue
+        total_size += len(chunk)
+        if total_size > max_bytes:
+            raise ValueError("Image too large")
+        chunks.append(chunk)
+
+    if not chunks:
+        raise ValueError("Empty image")
+    return b"".join(chunks)
+
+
+def _download_image(client, url, max_bytes):
+    """Fetch one image hop. Returns (content, content_type, redirect_url)."""
+
+    _check_public_url(url)
+    with client.stream("GET", url, headers=_image_request_headers(url)) as response:
+        if response.status_code in REDIRECT_STATUSES:
+            location = response.headers.get("location")
+            if not location:
+                raise ValueError("Bad redirect")
+            return None, "", urljoin(url, location)
+        if response.status_code >= 400:
+            raise ValueError(f"HTTP {response.status_code}")
+
+        content_type = _validate_image_type(response.headers.get("content-type"))
+        content = _read_image_body(response, max_bytes)
+        return content, content_type, None
+
+
+def fetch_public_image(url, timeout=IMAGE_TIMEOUT, max_bytes=MAX_IMAGE_BYTES):
+    """Safely download a public raster image. Returns (bytes, content_type)."""
+
+    _check_public_url(url)
+    current_url = url
+
+    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+        for _ in range(MAX_IMAGE_REDIRECTS):
+            content, content_type, redirected_url = _download_image(
+                client, current_url, max_bytes,
+            )
+            if redirected_url is None:
+                return content, content_type
+            current_url = redirected_url
+
+    raise ValueError("Too many redirects")
 
 
 def _make_soup(html, parser="lxml"):

@@ -3,6 +3,7 @@
 import logging
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from app.tools.google_maps import google_maps_lookup
@@ -102,13 +103,25 @@ def research_competitors(business_name, matches=None, plan=None, max_competitors
     seen_places = set(target_ids)
     competitors, queries_used, errors, raw_count = [], [], [], 0
 
-    for query in queries[:2]:
+    def _lookup(query):
+        try:
+            return query, google_maps_lookup(query, limit=8), None
+        except Exception as error:
+            return query, None, str(error)
+
+    query_list = queries[:2]
+    lookups = []
+    if query_list:
+        with ThreadPoolExecutor(
+            max_workers=min(2, len(query_list)), thread_name_prefix="competitors"
+        ) as pool:
+            lookups = list(pool.map(_lookup, query_list))
+
+    for query, response, error in lookups:
         if len(competitors) >= max_competitors:
             break
-        try:
-            response = google_maps_lookup(query, limit=8)
-        except Exception as error:
-            errors.append({"query": query, "error": str(error)})
+        if error is not None:
+            errors.append({"query": query, "error": error})
             continue
         queries_used.append(query)
         if response.get("status") != "success":

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sign in — Business Research</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/login.css">
+</head>
+<body>
+<div class="auth-page">
+
+    <!-- Left brand panel -->
+    <section class="auth-brand">
+        <div class="brand-logo">
+            <span class="logo-mark">◍</span>
+            <span>Business Research</span>
+        </div>
+        <div class="brand-copy">
+            <h1>Business intelligence,<br>in one clean report.</h1>
+            <p>Research any business from public data — Google Maps, official website, social profiles, reviews and competitors.</p>
+            <ul class="feature-list">
+                <li>Google Maps listing, hours, rating &amp; photos</li>
+                <li>Website crawl: contacts, products, social links</li>
+                <li>Competitor comparison &amp; review sentiment</li>
+                <li>Sources, evidence &amp; downloadable PDF report</li>
+            </ul>
+        </div>
+        <div class="brand-foot">Public data only · No login bypass · Powered by Groq AI</div>
+    </section>
+
+    <!-- Right auth panel -->
+    <section class="auth-panel">
+        <div class="auth-card">
+            <div class="auth-tabs" role="tablist">
+                <button id="tabLogin" class="auth-tab active" type="button">Sign in</button>
+                <button id="tabRegister" class="auth-tab" type="button">Create account</button>
+            </div>
+
+            <h2 id="authTitle">Welcome back</h2>
+            <p id="authSubtitle" class="auth-subtitle">Sign in to view your saved business reports.</p>
+
+            <form id="authForm" novalidate>
+                <div id="nameField" class="form-field hidden">
+                    <label for="nameInput">Full name</label>
+                    <input type="text" id="nameInput" placeholder="Your name" maxlength="80" autocomplete="name">
+                </div>
+
+                <div class="form-field">
+                    <label for="emailInput">Email address</label>
+                    <input type="email" id="emailInput" placeholder="you@example.com" maxlength="200" autocomplete="email" required>
+                </div>
+
+                <div class="form-field">
+                    <label for="passwordInput">Password</label>
+                    <input type="password" id="passwordInput" placeholder="Minimum 6 characters" maxlength="200" autocomplete="current-password" required>
+                </div>
+
+                <div id="authError" class="auth-error hidden" role="alert"></div>
+
+                <button type="submit" id="authSubmit" class="auth-submit">Sign in</button>
+            </form>
+
+            <p class="auth-switch">
+                <span id="switchText">Don't have an account?</span>
+                <button type="button" id="switchButton" class="link-button">Create one</button>
+            </p>
+        </div>
+    </section>
+</div>
+
+<script src="/static/login.js"></script>
+</body>
+</html>

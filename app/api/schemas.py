@@ -1,3 +1,5 @@
+"""Pydantic request and response models for the API."""
+
 from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -23,6 +25,9 @@ class ResearchResponse(BaseModel):
     intelligence: dict[str, Any] = Field(default_factory=dict)
     status: str = "completed"
     duration_seconds: Optional[float] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+    search_count: Optional[int] = None
 
 
 class ResearchStartResponse(BaseModel):
@@ -50,3 +55,16 @@ class ReportSummary(BaseModel):
     status: str = "completed"
     duration_seconds: Optional[float] = None
     created_at: str
+    updated_at: Optional[str] = None
+    search_count: Optional[int] = 1
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=6, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=200)
+    password: str = Field(min_length=1, max_length=200)

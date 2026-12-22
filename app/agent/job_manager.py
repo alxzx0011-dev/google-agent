@@ -1,4 +1,4 @@
-"""In-memory research job + progress tracking for the dashboard."""
+"""Background research jobs and thread-safe live progress tracking for the dashboard."""
 
 import logging
 import threading
@@ -165,8 +165,8 @@ def _prune_jobs():
             _jobs.pop(job_id, None)
 
 
-def _worker(job_id, business, tracker):
-    from app.agent.brain import run_agent
+def _worker(job_id, business, tracker, user_id=None):
+    from app.agent.research_pipeline import run_research_pipeline
 
     started = time.time()
     with _jobs_lock:
@@ -177,7 +177,7 @@ def _worker(job_id, business, tracker):
         job["updated_at"] = _now()
 
     try:
-        result = run_agent(business, progress=tracker)
+        result = run_research_pipeline(business, progress=tracker, user_id=user_id)
         with _jobs_lock:
             job = _jobs.get(job_id)
             if not job:
@@ -190,6 +190,9 @@ def _worker(job_id, business, tracker):
                 "results": result.get("results", {}),
                 "intelligence": result.get("intelligence", {}),
                 "duration_seconds": result.get("duration_seconds"),
+                "created_at": result.get("created_at"),
+                "updated_at": result.get("updated_at"),
+                "search_count": result.get("search_count"),
             }
             job["duration_seconds"] = round(time.time() - started, 2)
             job["updated_at"] = _now()
@@ -208,7 +211,7 @@ def _worker(job_id, business, tracker):
             job["progress"] = tracker
 
 
-def start_research_job(business):
+def start_research_job(business, user_id=None):
     """Create a background research job and return its job_id."""
 
     job_id = uuid.uuid4().hex[:12]
@@ -227,22 +230,25 @@ def start_research_job(business):
             "error": None,
             "result": None,
             "progress": tracker,
+            "user_id": user_id,
             "_created_ts": time.time(),
         }
     thread = threading.Thread(
-        target=_worker, args=(job_id, business, tracker),
+        target=_worker, args=(job_id, business, tracker, user_id),
         name=f"research-{job_id}", daemon=True,
     )
     thread.start()
     return job_id
 
 
-def get_job(job_id):
+def get_job(job_id, user_id=None):
     """Return a JSON-friendly snapshot of a research job, or None."""
 
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
+            return None
+        if user_id is not None and job.get("user_id") not in (None, user_id):
             return None
         tracker = job["progress"]
         snapshot = {

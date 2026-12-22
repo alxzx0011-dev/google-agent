@@ -14,6 +14,7 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 _client = None
+_client_key = None
 _client_lock = threading.Lock()
 _usage_lock = threading.Lock()
 _usage = {"calls": 0, "failures": 0, "json_calls": 0}
@@ -43,17 +44,18 @@ def ai_available():
 
 
 def _get_client():
-    global _client
-    if _client is not None:
-        return _client
+    global _client, _client_key
     key = _api_key()
     if not key:
         raise RuntimeError("GROQ_API_KEY is missing in .env")
+    if _client is not None and _client_key == key:
+        return _client
     with _client_lock:
-        if _client is None:
+        if _client is None or _client_key != key:
             from groq import Groq
             # Automatic retries are disabled to avoid wasting free quota.
             _client = Groq(api_key=key, max_retries=0, timeout=20)
+            _client_key = key
     return _client
 
 
@@ -156,6 +158,13 @@ def _create_completion(messages, max_tokens, temperature, json_mode):
                 logger.warning("Groq transient error, retrying once: %s", error)
                 time.sleep(0.25)
                 continue
+            # 413: request larger than the free tokens-per-minute limit — not retryable.
+            if "413" in text or "too large" in text or "exceeds" in text:
+                _bump("failures")
+                raise RuntimeError(
+                    "Groq request was too large for the free tokens-per-minute "
+                    "limit. Wait a minute and retry, or lower GROQ_MODEL's reasoning effort."
+                ) from error
             # json_mode may be rejected by some models; retry once as plain text.
             if json_mode and not tried_plain:
                 tried_plain = True

@@ -1,10 +1,12 @@
+"""Extract structured business details from public website HTML and schema.org."""
+
 import json
 import re
 from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from app.services.web_service import fetch_html, fetch_page
+from app.services.web_fetcher import fetch_html, fetch_page
 
 
 SOCIALS = (

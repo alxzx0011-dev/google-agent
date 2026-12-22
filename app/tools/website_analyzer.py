@@ -1,4 +1,4 @@
-"""Official website discovery and public page analysis."""
+"""Official website discovery and crawling: about text, images, contacts and products."""
 
 import json
 import logging
@@ -8,7 +8,7 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from app.services.web_service import (
+from app.services.web_fetcher import (
     fetch_html, needs_js_rendering, smart_fetch_html, validate_public_url,
 )
 from app.tools.business_details import _meta, _schema, extract_business_details, is_social_url
@@ -18,10 +18,27 @@ from app.tools.web_search import (
 
 logger = logging.getLogger(__name__)
 
-MAX_PAGES = 6
+MAX_PAGES = 4
 MAX_PRODUCTS = 30
 MAX_TEXT_PER_PAGE = 5000
 MAX_PAGE_BYTES_TEXT = 12000
+MAX_IMAGES_PER_PAGE = 10
+MAX_IMAGES_TOTAL = 8
+MAX_PAGE_HEADINGS = 8
+MIN_IMAGE_DIMENSION = 55
+
+UNSAFE_IMAGE_PREFIXES = ("data:", "blob:", "javascript:", "#")
+UNSAFE_IMAGE_EXTENSIONS = (".svg", ".ico")
+BAD_IMAGE_HINTS = (
+    "sprite", "pixel", "tracking", "1x1", "spacer", "blank.gif",
+    "transparent.png", "placeholder", "favicon", "loader", "loading",
+    "emoji", "gravatar",
+)
+IMAGE_TAG_ATTRIBUTES = ("src", "data-src", "data-lazy-src", "data-original")
+NAVIGATION_TAGS = (
+    "script", "style", "noscript", "svg", "template", "nav",
+    "header", "footer", "aside", "form",
+)
 
 NAME_STOPWORDS = {
     "the", "and", "for", "with", "from", "pvt", "private", "ltd", "limited", "llp",
@@ -351,6 +368,166 @@ def _visible_text(soup, limit=MAX_TEXT_PER_PAGE):
     return _text(clone.get_text(" ", strip=True), limit)
 
 
+def _main_text(soup, limit=1800):
+    """Return readable page copy without navigation, header or footer."""
+
+    clone = BeautifulSoup(str(soup), "lxml")
+    for tag in clone(NAVIGATION_TAGS):
+        tag.decompose()
+
+    main = clone.find("main") or clone.find("article") or clone.find(attrs={"role": "main"})
+    text = _text((main or clone).get_text(" ", strip=True), limit)
+    if len(text) < 80:
+        text = _text(clone.get_text(" ", strip=True), limit)
+    return text
+
+
+def _clean_image_url(raw_url, base_url):
+    """Turn a page image reference into a safe absolute raster URL."""
+
+    if not isinstance(raw_url, str):
+        return ""
+    raw_url = raw_url.strip().strip("\"'")
+    if not raw_url or raw_url.startswith(UNSAFE_IMAGE_PREFIXES):
+        return ""
+    if raw_url.startswith("//"):
+        raw_url = "https:" + raw_url
+
+    try:
+        absolute = urljoin(base_url, raw_url)
+    except Exception:
+        return ""
+
+    parsed = urlparse(absolute)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    if parsed.path.lower().endswith(UNSAFE_IMAGE_EXTENSIONS):
+        return ""
+
+    lowered = absolute.lower()
+    if any(hint in lowered for hint in BAD_IMAGE_HINTS):
+        return ""
+    return absolute
+
+
+def _largest_srcset_url(srcset):
+    """Pick the largest candidate from an HTML srcset attribute."""
+
+    if not isinstance(srcset, str):
+        return ""
+    candidates = [part.strip().split()[0] for part in srcset.split(",") if part.strip()]
+    return candidates[-1] if candidates else ""
+
+
+def _schema_image_urls(value):
+    """Normalize schema.org image/logo values into a short list of URLs."""
+
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [value.get("url") or value.get("contentUrl") or ""]
+    if isinstance(value, list):
+        urls = []
+        for item in value[:2]:
+            if isinstance(item, dict):
+                urls.append(item.get("url") or item.get("contentUrl") or "")
+            else:
+                urls.append(item)
+        return urls
+    return []
+
+
+def _image_tag_url(image_tag):
+    """Read the best available image URL from an <img> tag."""
+
+    for attribute in IMAGE_TAG_ATTRIBUTES:
+        if image_tag.get(attribute):
+            return image_tag[attribute]
+    return (
+        _largest_srcset_url(image_tag.get("srcset"))
+        or _largest_srcset_url(image_tag.get("data-srcset"))
+    )
+
+
+def _image_dimension(value):
+    return int(re.sub(r"[^\d]", "", str(value or "")) or 0)
+
+
+def _is_logo_tag(image_tag):
+    haystack = " ".join(str(part) for part in (
+        image_tag.get("class") or [],
+        image_tag.get("id") or "",
+        image_tag.get("alt") or "",
+        image_tag.get("src") or "",
+        image_tag.get("data-src") or "",
+    )).lower()
+    return "logo" in haystack
+
+
+def _is_tiny_image_tag(image_tag):
+    width = _image_dimension(image_tag.get("width"))
+    height = _image_dimension(image_tag.get("height"))
+    return bool(
+        (width and width <= MIN_IMAGE_DIMENSION)
+        or (height and height <= MIN_IMAGE_DIMENSION)
+    )
+
+
+def _collect_images(soup, page_url, meta, schema, limit=MAX_IMAGES_PER_PAGE):
+    """Collect real page images: Open Graph, schema, logo and content images."""
+
+    images, seen_urls = [], set()
+    logo_url = ""
+
+    def add(raw_url, alt="", source="img", is_logo=False):
+        nonlocal logo_url
+        url = _clean_image_url(raw_url, page_url)
+        if not url:
+            return
+        if is_logo and not logo_url:
+            logo_url = url
+        if url in seen_urls:
+            return
+        seen_urls.add(url)
+        images.append({"url": url, "alt": _text(alt, 120), "source": source})
+
+    # Open Graph / Twitter preview images have the highest priority.
+    for key in ("og_image", "og_image_secure_url", "og_image_url", "twitter_image"):
+        add(meta.get(key), "", key)
+    for property_name in (
+        "og:image", "og:image:secure_url", "og:image:url",
+        "twitter:image", "twitter:image:src",
+    ):
+        tag = soup.find("meta", attrs={"property": property_name}) or soup.find(
+            "meta", attrs={"name": property_name}
+        )
+        if tag and tag.get("content"):
+            add(tag["content"], "", property_name)
+
+    image_src = soup.find("link", attrs={"rel": lambda rel: rel and "image_src" in rel})
+    if image_src and image_src.get("href"):
+        add(image_src["href"], "", "image_src")
+
+    for field_name in ("image", "logo"):
+        for raw_url in _schema_image_urls(schema.get(field_name)):
+            add(raw_url, "", f"schema_{field_name}", is_logo=(field_name == "logo"))
+
+    for image_tag in soup.find_all("img"):
+        is_logo = _is_logo_tag(image_tag)
+        if not is_logo and _is_tiny_image_tag(image_tag):
+            continue
+        raw_url = _image_tag_url(image_tag)
+        if raw_url:
+            add(
+                raw_url,
+                image_tag.get("alt") or "",
+                "logo" if is_logo else "img",
+                is_logo=is_logo,
+            )
+
+    return images[:limit], logo_url
+
+
 def _parse_page(html_text, page_url):
     try:
         soup = BeautifulSoup(html_text, "lxml")
@@ -365,8 +542,10 @@ def _parse_page(html_text, page_url):
         for node in soup.find_all(["h2", "h3"])[:20]
     ]
     text = _visible_text(soup)
+    main_text = _main_text(soup)
     emails, phones, socials = _extract_contacts(soup, page_url, text)
     schema, _ = _schema(html_text, page_url)
+    images, logo = _collect_images(soup, page_url, meta, schema)
 
     products = _products_from_jsonld(soup, page_url) + _products_from_html(soup, page_url)
 
@@ -396,6 +575,9 @@ def _parse_page(html_text, page_url):
         "h1": h1,
         "headings": [h for h in headings if h][:16],
         "text": text,
+        "main_text": main_text,
+        "images": images,
+        "logo": logo,
         "emails": emails,
         "phones": phones,
         "socials": socials,
@@ -583,8 +765,99 @@ def _merge_contacts(pages):
     }
 
 
-def analyze_website(url, business_name, discovered_via="google_maps"):
-    """Crawl and analyze up to six public pages of an official business website."""
+def _page_text(page):
+    """Return the best readable text available for a crawled page."""
+
+    return page.get("main_text") or page.get("text") or ""
+
+
+def _merge_page_images(fetched_pages, limit=MAX_IMAGES_TOTAL):
+    """Merge page images in crawl order, skipping duplicates."""
+
+    images, seen_urls, logo = [], set(), ""
+
+    for page in fetched_pages:
+        if not logo and page.get("logo"):
+            logo = page["logo"]
+
+        for image in page.get("images") or []:
+            url = image.get("url")
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
+            images.append({
+                "url": url,
+                "alt": image.get("alt") or "",
+                "source": image.get("source") or "img",
+                "page": page.get("url"),
+            })
+            if len(images) >= limit:
+                return images, logo
+
+    return images, logo
+
+
+def _meta_description(meta, limit=500):
+    """Read the first available description from page meta tags."""
+
+    return _text(
+        meta.get("og_description")
+        or meta.get("meta_description")
+        or meta.get("twitter_description")
+        or "",
+        limit,
+    )
+
+
+def _unique_page_headings(page, limit=MAX_PAGE_HEADINGS):
+    """Return unique page headings in display order."""
+
+    headings = []
+    candidates = list(page.get("h1") or []) + list(page.get("headings") or [])
+    for value in candidates:
+        cleaned = _text(value, 120)
+        if cleaned and cleaned not in headings:
+            headings.append(cleaned)
+    return headings[:limit]
+
+
+def _pick_about_page(fetched_pages):
+    """Prefer the longest About page; fall back to the homepage."""
+
+    if not fetched_pages:
+        return None
+
+    about_pages = [
+        page for page in fetched_pages
+        if page.get("kind") == "about" and len(_page_text(page).strip()) > 40
+    ]
+    if about_pages:
+        return max(about_pages, key=lambda page: len(_page_text(page)))
+    return fetched_pages[0]
+
+
+def _build_about_page(fetched_pages):
+    """Extract what the official About page (or homepage) says."""
+
+    page = _pick_about_page(fetched_pages)
+    if not page:
+        return None
+
+    return {
+        "url": page.get("url"),
+        "title": page.get("title") or "",
+        "description": _meta_description(page.get("meta") or {}),
+        "text": _text(_page_text(page), 1200),
+        "headings": _unique_page_headings(page),
+        "page_kind": page.get("kind") or "homepage",
+    }
+
+
+def analyze_website(url, business_name, discovered_via="google_maps",
+                    max_pages=None, fetch_timeout=4.0):
+    """Crawl and analyze a few public pages of an official business website."""
+
+    page_limit = max_pages or MAX_PAGES
 
     analysis = {
         "website": url,
@@ -606,6 +879,10 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         "tech": [],
         "useful_links": {},
         "social_links": [],
+        "images": [],
+        "cover_image": "",
+        "logo": "",
+        "about_page": None,
         "playwright_pages": 0,
         "errors": [],
         "legacy": None,
@@ -619,7 +896,7 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         return analysis
 
     tokens = business_tokens(business_name)
-    homepage = smart_fetch_html(url, allow_playwright=True)
+    homepage = smart_fetch_html(url, allow_playwright=True, timeout=fetch_timeout)
     if homepage.get("status") != "success":
         analysis["error"] = homepage.get("error") or "Website could not be fetched"
         analysis["errors"].append({"url": url, "error": analysis["error"]})
@@ -662,6 +939,7 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         except Exception as error:
             analysis["errors"].append({"url": page_url, "error": f"Parse failed: {error}"})
             return None
+        meta = parsed.get("meta") or {}
         page_summary = {
             "url": page_url,
             "title": parsed["title"],
@@ -672,6 +950,9 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
             "products_found": len(parsed["products"]),
             "emails": parsed["emails"],
             "phones": parsed["phones"],
+            "description": _meta_description(meta, 400),
+            "text_excerpt": _text(_page_text(parsed), 420),
+            "images_found": len(parsed.get("images") or []),
             "fetch_method": "playwright" if used_pw else source,
         }
         analysis["pages"].append(page_summary)
@@ -690,11 +971,11 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         return analysis
 
     # Fetch a small batch of public pages concurrently to keep the crawl fast.
-    while queue and len(analysis["pages"]) < MAX_PAGES:
+    while queue and len(analysis["pages"]) < page_limit:
         queue.sort()
-        remaining = MAX_PAGES - len(analysis["pages"])
+        remaining = page_limit - len(analysis["pages"])
         batch, retained = [], []
-        while queue and len(batch) < min(3, remaining):
+        while queue and len(batch) < min(4, remaining):
             candidate = queue.pop(0)
             if candidate[2] in seen:
                 continue
@@ -708,11 +989,11 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         def fetch_candidate(candidate):
             _priority, kind, page_url = candidate
             try:
-                return candidate, smart_fetch_html(page_url, allow_playwright=True, timeout=8.0)
+                return candidate, smart_fetch_html(page_url, allow_playwright=False, timeout=fetch_timeout)
             except Exception as error:
                 return candidate, {"url": page_url, "status": "failed", "error": str(error)}
 
-        with ThreadPoolExecutor(max_workers=min(3, len(batch))) as executor:
+        with ThreadPoolExecutor(max_workers=min(4, len(batch))) as executor:
             responses = list(executor.map(fetch_candidate, batch))
         for (_priority, kind, page_url), page_response in responses:
             if page_response.get("status") != "success":
@@ -739,6 +1020,13 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         tokens,
     )
     analysis["business_name_matched"] = bool(matched) if tokens else True
+
+    # Official page story + real page images for the "About Official Page" card.
+    page_images, page_logo = _merge_page_images(fetched_pages)
+    analysis["images"] = page_images
+    analysis["logo"] = page_logo or ""
+    analysis["cover_image"] = page_images[0]["url"] if page_images else (analysis["logo"] or "")
+    analysis["about_page"] = _build_about_page(fetched_pages)
 
     # Legacy-compatible business_details via existing extractor (HTML is cached).
     try:
@@ -895,6 +1183,10 @@ def analyze_website(url, business_name, discovered_via="google_maps"):
         "products_found": len(products),
         "login_page": auth["login_page"],
         "registration_page": auth["registration_page"],
+        "images": analysis["images"],
+        "cover_image": analysis["cover_image"],
+        "logo": analysis["logo"],
+        "about_page": analysis["about_page"],
     })
     analysis["legacy"] = legacy_card
     return analysis
@@ -946,9 +1238,9 @@ def discover_official_website(business_name, matches=None, search_results=None):
 
     candidates.sort(key=lambda item: (-item["score"], len(item["url"])))
     checked = []
-    for candidate in candidates[:3]:
+    for candidate in candidates[:2]:
         url = candidate["url"]
-        page = smart_fetch_html(url, allow_playwright=False)
+        page = smart_fetch_html(url, allow_playwright=False, timeout=4.0)
         entry = {k: v for k, v in candidate.items() if k != "root"}
         checked.append(entry)
         if page.get("status") != "success":
@@ -997,13 +1289,15 @@ def discover_official_website(business_name, matches=None, search_results=None):
     }
 
 
-def analyze_business_website(business_name, matches=None, search_results=None):
+def analyze_business_website(business_name, matches=None, search_results=None,
+                             max_pages=None, fetch_timeout=4.0):
     """Discover and analyze the official website. Returns analysis dict or None."""
 
     discovery = discover_official_website(business_name, matches, search_results)
     if discovery["status"] == "found":
         analysis = analyze_website(business_name=business_name, url=discovery["url"],
-                                   discovered_via=discovery["via"])
+                                   discovered_via=discovery["via"],
+                                   max_pages=max_pages, fetch_timeout=fetch_timeout)
         analysis["discovery"] = discovery
         return analysis
     if discovery["status"] == "unreachable":
@@ -1021,6 +1315,7 @@ def analyze_business_website(business_name, matches=None, search_results=None):
                      "registration_methods": [], "form_fields": [],
                      "notes": ["Website listed in public sources is unreachable."]},
             "tech": [], "useful_links": {}, "social_links": [],
+            "images": [], "cover_image": "", "logo": "", "about_page": None,
             "playwright_pages": 0,
             "errors": [{"url": discovery["url"], "error": discovery.get("error") or "Website could not be fetched"}],
             "legacy": None,
